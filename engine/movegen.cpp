@@ -87,6 +87,7 @@ uint64_t perft(Board& b, int depth) {
   if (depth == 0) return 1;
   MoveList list;
   generateLegalMoves(b, list);
+  //generateLegalMoves(b, list);
   if (depth == 1) return (uint64_t)list.count;   // 마지막 단계는 개수만 세면 됨
 
   uint64_t nodes = 0;
