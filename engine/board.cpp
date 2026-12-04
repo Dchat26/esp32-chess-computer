@@ -1,6 +1,7 @@
 #include "board.h"
 #include <ctype.h>
 #include <stdlib.h>
+#pragma GCC optimize("O2")
 
 namespace chess {
 

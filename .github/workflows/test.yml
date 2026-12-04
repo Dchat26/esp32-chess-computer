@@ -1,0 +1,32 @@
+# 엔진 테스트 자동 실행: push·PR마다 GitHub 서버에서 perft와 탐색 테스트를 돌린다
+name: engine tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:     # Actions 탭에서 수동 실행 가능
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          g++ --version
+          g++ -std=c++17 -O2 -Wall -Wextra -Iengine engine/*.cpp tests/perft_test.cpp  -o perft
+          g++ -std=c++17 -O2 -Wall -Wextra -Iengine engine/*.cpp tests/search_test.cpp -o search
+
+      - name: Perft (move generation)
+        run: ./perft
+
+      - name: Search (puzzles, alpha-beta vs minimax)
+        run: ./search
+
+      - name: C++11 compatibility (Arduino)
+        run: |
+          for f in engine/*.cpp; do
+            g++ -std=gnu++11 -Wall -Wextra -c "$f" -o /dev/null
+          done

@@ -1,4 +1,5 @@
 #include "movegen.h"
+#pragma GCC optimize("O2")
 
 namespace chess {
 

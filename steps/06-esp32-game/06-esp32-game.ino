@@ -1,0 +1,527 @@
+// 06-esp32-game
+// 01~02단계의 화면·인코더와 03~05단계의 엔진을 합쳐 ESP32에서 사람 vs 엔진 대국을 한다.
+//
+// - 엔진은 PC 테스트와 같은 코드(engine/ 폴더)를 아두이노 라이브러리로 등록해 쓴다.
+// - 엔진은 별도 FreeRTOS 태스크(큰 스택)에서 생각하고, 그동안 화면은 생각 시간을 계속 갱신한다.
+// - 입력은 합법 수만 허용: 움직일 수 있는 말 → 갈 수 있는 칸 사이에서만 커서가 이동한다.
+//
+// 조작
+//   인코더 돌리기 : 커서 이동 / 메뉴 값 변경
+//   인코더 누르기 : 선택
+//   취소 버튼     : 선택 취소,  1초 길게 누르기 = 새 게임(메뉴)
+
+#include <SPI.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7735.h>
+#include <chess_engine.h>
+
+using namespace chess;
+
+// ── 핀 ──
+constexpr int TFT_CS     = 15;
+constexpr int TFT_DC     = 16;   // RX2 (GPIO 2는 스트래핑 핀이라 피함)
+constexpr int TFT_RST    = 4;
+constexpr int ENC_CLK    = 32;
+constexpr int ENC_DT     = 33;
+constexpr int ENC_SW     = 25;
+constexpr int BTN_CANCEL = 26;
+
+// ── 설정 ──
+constexpr int      STEPS_PER_DETENT  = 2;
+constexpr int      ENC_DIR           = 1;
+constexpr uint32_t DEBOUNCE_MS       = 30;
+constexpr uint32_t LONG_PRESS_MS     = 1000;
+constexpr uint32_t ENGINE_STACK      = 48 * 1024;   // 엔진 태스크 스택 (바이트) — 실험 C
+constexpr bool     RUN_BENCH_ON_BOOT = true;        // 시작할 때 속도 측정 — 실험 A
+
+const char* START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
+const char* KIWIPETE  = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
+
+// ── 화면 배치 ──
+constexpr int SQ        = 15;
+constexpr int BOARD_X   = 8;
+constexpr int BOARD_Y   = 0;
+constexpr int LABEL_Y   = BOARD_Y + SQ * 8 + 2;
+constexpr int STATUS_Y  = LABEL_Y + 12;
+constexpr int STATUS_H  = 24;
+constexpr int TEXT_SIZE = (SQ >= 24) ? 2 : 1;
+
+Adafruit_ST7735 tft(TFT_CS, TFT_DC, TFT_RST);
+GFXcanvas16 sqCanvas(SQ, SQ);
+GFXcanvas16 statusCanvas(128, STATUS_H);
+uint16_t COL_LIGHT, COL_DARK, COL_HL_LIGHT, COL_HL_DARK, COL_LABEL, COL_CURSOR, COL_SELECT, COL_DOT;
+
+// ════════════ 게임 상태 ════════════
+enum UiState : uint8_t { MENU_LEVEL, MENU_COLOR, HUMAN_FROM, HUMAN_TO, ENGINE_THINKING, GAME_OVER };
+
+Board    board;
+UiState  ui        = MENU_LEVEL;
+int      level     = 3;
+Color    human     = WHITE;
+bool     flipped   = false;       // 흑으로 두면 판을 뒤집어서 보여 줌
+int      cursorSq  = SQ_E1;
+int      selectedSq = -1;
+int      hlFrom = -1, hlTo = -1;  // 마지막 수 강조
+char     lastMove[6] = "-";
+MoveList legal;                   // 사람 차례의 합법 수
+bool     isTarget[64];            // 선택한 말이 갈 수 있는 칸
+int      cand[64];                // 커서가 멈출 수 있는 칸 (화면 순서)
+int      nCand = 0, candIdx = 0;
+
+// ════════════ 엔진 태스크 ════════════
+enum EngineCmd : uint8_t { CMD_SEARCH, CMD_BENCH };
+
+TaskHandle_t       engineTask = nullptr;
+volatile EngineCmd engineCmd  = CMD_SEARCH;
+volatile bool      engineDone = false;
+Board              engineBoard;          // 엔진이 생각할 국면 (화면용 board와 분리)
+SearchResult       engineResult;
+uint32_t           engineMs = 0;
+uint32_t           engineStackFree = 0;
+uint32_t           thinkStart = 0;
+
+void runBench();
+
+void engineTaskFn(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);   // 일이 올 때까지 잠듦
+    uint32_t t0 = millis();
+    if (engineCmd == CMD_BENCH) {
+      runBench();
+    } else {
+      SearchLimits lim = levelToLimits(level);
+      lim.seed = esp_random() | 1;              // 하드웨어 난수 (0이 아니게)
+      engineResult = search(engineBoard, lim);
+    }
+    engineMs        = millis() - t0;
+    engineStackFree = uxTaskGetStackHighWaterMark(nullptr);   // 지금까지 가장 적게 남았던 스택
+    engineDone      = true;
+  }
+}
+
+void startEngine(EngineCmd cmd) {
+  engineBoard = board;
+  engineCmd   = cmd;
+  engineDone  = false;
+  thinkStart  = millis();
+  xTaskNotifyGive(engineTask);
+}
+
+// 엔진 속도 측정 (PC 결과와 비교)
+void runBench() {
+  Board b;
+  b.loadFen(START_FEN);
+  uint32_t t0 = micros();
+  uint64_t n  = perft(b, 4);
+  uint32_t us = micros() - t0;
+  Serial.printf("[bench] perft(start, 4) = %llu %s  %lu ms  %.0f knps\n",
+                (unsigned long long)n, n == 197281 ? "OK" : "FAIL",
+                (unsigned long)(us / 1000), n * 1000.0 / us);
+
+  const char* fens[2]  = { START_FEN, KIWIPETE };
+  const char* names[2] = { "start", "kiwipete" };
+  for (int f = 0; f < 2; f++) {
+    for (int d = 1; d <= 4; d++) {
+      b.loadFen(fens[f]);
+      SearchLimits lim;
+      lim.depth = d;
+      t0 = micros();
+      SearchResult r = search(b, lim);
+      us = micros() - t0;
+      char s[6];
+      moveToStr(r.best, s);
+      Serial.printf("[bench] search %-8s d%d: %-5s %+6d  %8llu nodes  %7lu ms  %.0f knps\n",
+                    names[f], d, s, r.score, (unsigned long long)r.nodes,
+                    (unsigned long)(us / 1000), r.nodes * 1000.0 / us);
+    }
+  }
+}
+
+// ════════════ 화면 ════════════
+int dispRow(int s) { return flipped ? 7 - rowOf(s) : rowOf(s); }
+int dispCol(int s) { return flipped ? 7 - colOf(s) : colOf(s); }
+int sqAtDisplay(int i) { return flipped ? 63 - i : i; }   // 화면 순서 i번째 칸
+
+void drawPiece(Adafruit_GFX& g, int cx, int cy, Piece p) {
+  if (p == EMPTY) return;
+  bool white = (colorOf(p) == WHITE);
+  int rad = SQ / 2 - 2;
+  g.fillCircle(cx, cy, rad, white ? ST77XX_WHITE : ST77XX_BLACK);
+  g.drawCircle(cx, cy, rad, white ? ST77XX_BLACK : ST77XX_WHITE);
+  g.setTextSize(TEXT_SIZE);
+  g.setTextColor(white ? ST77XX_BLACK : ST77XX_WHITE);
+  g.setCursor(cx - (5 * TEXT_SIZE) / 2, cy - (7 * TEXT_SIZE) / 2);
+  g.print((char)toupper(pieceToChar(p)));
+}
+
+void drawSquare(int s) {
+  int  r = dispRow(s), c = dispCol(s);
+  bool light = ((rowOf(s) + colOf(s)) % 2 == 0);
+  bool hl    = (s == hlFrom || s == hlTo);
+  uint16_t col = hl ? (light ? COL_HL_LIGHT : COL_HL_DARK)
+                    : (light ? COL_LIGHT    : COL_DARK);
+  if (s == selectedSq) col = COL_SELECT;
+
+  sqCanvas.fillScreen(col);
+  drawPiece(sqCanvas, SQ / 2, SQ / 2, board.sq[s]);
+  if (isTarget[s]) {                                   // 갈 수 있는 칸 표시
+    if (board.sq[s] == EMPTY) sqCanvas.fillCircle(SQ / 2, SQ / 2, 2, COL_DOT);
+    else                      sqCanvas.drawCircle(SQ / 2, SQ / 2, SQ / 2 - 1, COL_DOT);
+  }
+  if (s == cursorSq && (ui == HUMAN_FROM || ui == HUMAN_TO)) {
+    sqCanvas.drawRect(0, 0, SQ, SQ, COL_CURSOR);
+    sqCanvas.drawRect(1, 1, SQ - 2, SQ - 2, COL_CURSOR);
+  }
+  tft.drawRGBBitmap(BOARD_X + c * SQ, BOARD_Y + r * SQ, sqCanvas.getBuffer(), SQ, SQ);
+}
+
+void drawBoard() {
+  for (int s = 0; s < 64; s++) drawSquare(s);
+}
+
+void drawLabels() {
+  tft.fillRect(0, BOARD_Y, BOARD_X, SQ * 8, ST77XX_BLACK);
+  tft.fillRect(0, LABEL_Y, 128, 8, ST77XX_BLACK);
+  tft.setTextSize(1);
+  tft.setTextColor(COL_LABEL);
+  for (int i = 0; i < 8; i++) {
+    tft.setCursor(1, BOARD_Y + i * SQ + SQ / 2 - 3);
+    tft.print(flipped ? i + 1 : 8 - i);
+    tft.setCursor(BOARD_X + i * SQ + SQ / 2 - 2, LABEL_Y);
+    tft.print((char)(flipped ? 'h' - i : 'a' + i));
+  }
+}
+
+void drawStatus(const char* l1, const char* l2,
+                uint16_t c1 = ST77XX_WHITE, uint16_t c2 = ST77XX_YELLOW) {
+  statusCanvas.fillScreen(ST77XX_BLACK);
+  statusCanvas.setTextSize(1);
+  statusCanvas.setTextColor(c1);
+  statusCanvas.setCursor(2, 0);
+  statusCanvas.print(l1);
+  statusCanvas.setTextColor(c2);
+  statusCanvas.setCursor(2, 12);
+  statusCanvas.print(l2);
+  tft.drawRGBBitmap(0, STATUS_Y, statusCanvas.getBuffer(), 128, STATUS_H);
+}
+
+void sqName(int s, char* out) {
+  out[0] = 'a' + colOf(s);
+  out[1] = '8' - rowOf(s);
+  out[2] = '\0';
+}
+
+// ════════════ 인코더 (02단계와 같음) ════════════
+static const int8_t ENC_TABLE[16] = { 0,-1, 1, 0,  1, 0, 0,-1, -1, 0, 0, 1,  0, 1,-1, 0 };
+volatile int32_t encCount = 0;
+volatile uint8_t encState = 0;
+portMUX_TYPE encMux = portMUX_INITIALIZER_UNLOCKED;
+
+void IRAM_ATTR encISR() {
+  portENTER_CRITICAL_ISR(&encMux);
+  uint8_t cur = (digitalRead(ENC_CLK) << 1) | digitalRead(ENC_DT);
+  encState = ((encState << 2) | cur) & 0x0F;
+  encCount += ENC_TABLE[encState];
+  portEXIT_CRITICAL_ISR(&encMux);
+}
+
+int readDetents() {
+  static int32_t consumed = 0;
+  portENTER_CRITICAL(&encMux);
+  int32_t c = encCount;
+  portEXIT_CRITICAL(&encMux);
+  int32_t steps = (c - consumed) / STEPS_PER_DETENT;
+  consumed += steps * STEPS_PER_DETENT;
+  return steps * ENC_DIR;
+}
+
+// ════════════ 버튼 (짧게 / 길게) ════════════
+struct Button {
+  int  pin;
+  bool stable = HIGH, lastRaw = HIGH, longFired = false;
+  uint32_t changedAt = 0, downAt = 0;
+  bool pressEvent = false, longEvent = false;
+
+  explicit Button(int p) : pin(p) {}
+
+  void update() {
+    pressEvent = longEvent = false;
+    bool raw = digitalRead(pin);
+    uint32_t now = millis();
+    if (raw != lastRaw) { lastRaw = raw; changedAt = now; }
+    if (now - changedAt >= DEBOUNCE_MS && raw != stable) {
+      stable = raw;
+      if (stable == LOW) { pressEvent = true; downAt = now; longFired = false; }
+    }
+    if (stable == LOW && !longFired && now - downAt >= LONG_PRESS_MS) {
+      longFired = true;
+      longEvent = true;
+    }
+  }
+};
+Button btnSelect(ENC_SW);
+Button btnCancel(BTN_CANCEL);
+
+// ════════════ 커서 후보 ════════════
+void placeCursor() {
+  candIdx = 0;
+  for (int i = 0; i < nCand; i++)
+    if (cand[i] == cursorSq) { candIdx = i; break; }
+  if (nCand > 0) cursorSq = cand[candIdx];
+}
+
+// 움직일 수 있는 내 말들
+void buildFromCandidates() {
+  bool movable[64] = { false };
+  for (int i = 0; i < legal.count; i++) movable[legal.moves[i].from] = true;
+  nCand = 0;
+  for (int i = 0; i < 64; i++) {
+    int s = sqAtDisplay(i);
+    if (movable[s]) cand[nCand++] = s;
+  }
+  placeCursor();
+}
+
+// 선택한 말이 갈 수 있는 칸 + 자기 자리(다시 누르면 취소)
+void buildToCandidates() {
+  memset(isTarget, 0, sizeof(isTarget));
+  for (int i = 0; i < legal.count; i++)
+    if (legal.moves[i].from == selectedSq) isTarget[legal.moves[i].to] = true;
+  nCand = 0;
+  for (int i = 0; i < 64; i++) {
+    int s = sqAtDisplay(i);
+    if (isTarget[s] || s == selectedSq) cand[nCand++] = s;
+  }
+  placeCursor();
+}
+
+void moveCursor(int delta) {
+  if (nCand == 0) return;
+  int old = cursorSq;
+  candIdx  = ((candIdx + delta) % nCand + nCand) % nCand;
+  cursorSq = cand[candIdx];
+  drawSquare(old);
+  drawSquare(cursorSq);
+}
+
+// ════════════ 게임 흐름 ════════════
+void showMenu() {
+  char l1[24];
+  if (ui == MENU_LEVEL) {
+    snprintf(l1, sizeof(l1), "Level: < %d >", level);
+    drawStatus(l1, "Turn knob, press");
+  } else {
+    snprintf(l1, sizeof(l1), "Play as: %s", human == WHITE ? "White" : "Black");
+    drawStatus(l1, "Press to start");
+  }
+}
+
+void enterMenu() {
+  ui = MENU_LEVEL;
+  showMenu();
+}
+
+void showTurnStatus() {
+  char l1[24], l2[24];
+  snprintf(l1, sizeof(l1), "Your move  (L%d)", level);
+  if (selectedSq >= 0) {
+    char n[3]; sqName(selectedSq, n);
+    snprintf(l2, sizeof(l2), "%s -> ?", n);
+  } else {
+    snprintf(l2, sizeof(l2), "Last: %s", lastMove);
+  }
+  drawStatus(l1, l2);
+}
+
+void startHumanTurn() {
+  generateLegalMoves(board, legal);
+  selectedSq = -1;
+  memset(isTarget, 0, sizeof(isTarget));
+  ui = HUMAN_FROM;
+  buildFromCandidates();
+  drawBoard();
+  showTurnStatus();
+}
+
+void startEngineTurn() {
+  ui = ENGINE_THINKING;
+  drawStatus("Thinking...", lastMove, ST77XX_CYAN);
+  startEngine(CMD_SEARCH);
+}
+
+bool checkGameOver() {
+  GameStatus st = gameStatus(board);
+  if (st == ONGOING) return false;
+  ui = GAME_OVER;
+  const char* msg;
+  if (st == CHECKMATE) msg = (board.side == human) ? "Checkmate. You lose" : "Checkmate! You win";
+  else                 msg = statusToStr(st);
+  drawStatus(msg, "Hold X: new game", ST77XX_GREEN, COL_LABEL);
+  Serial.printf("game over: %s\n", msg);
+  return true;
+}
+
+void doMove(const Move& m) {
+  Undo u;
+  board.makeMove(m, u);
+  hlFrom = m.from;
+  hlTo   = m.to;
+  moveToStr(m, lastMove);
+  selectedSq = -1;
+  memset(isTarget, 0, sizeof(isTarget));
+  drawBoard();
+
+  if (checkGameOver()) return;
+  if (board.side == human) startHumanTurn();
+  else                     startEngineTurn();
+}
+
+void newGame() {
+  board.loadFen(START_FEN);
+  hlFrom = hlTo = -1;
+  strcpy(lastMove, "-");
+  selectedSq = -1;
+  memset(isTarget, 0, sizeof(isTarget));
+  flipped  = (human == BLACK);
+  cursorSq = (human == WHITE) ? SQ_E1 : SQ_E8;
+  drawLabels();
+  Serial.printf("new game: level %d, human %s\n", level, human == WHITE ? "white" : "black");
+  if (human == WHITE) startHumanTurn();
+  else { drawBoard(); startEngineTurn(); }
+}
+
+void onSelect() {
+  switch (ui) {
+    case MENU_LEVEL:
+      ui = MENU_COLOR;
+      showMenu();
+      break;
+    case MENU_COLOR:
+      newGame();
+      break;
+    case HUMAN_FROM:
+      selectedSq = cursorSq;
+      ui = HUMAN_TO;
+      buildToCandidates();
+      drawBoard();
+      showTurnStatus();
+      break;
+    case HUMAN_TO:
+      if (cursorSq == selectedSq) { startHumanTurn(); break; }   // 같은 칸 = 취소
+      for (int i = 0; i < legal.count; i++) {
+        const Move& m = legal.moves[i];
+        // 프로모션은 퀸으로 (선택 화면은 이후 단계)
+        if (m.from == selectedSq && m.to == cursorSq && (m.promo == NONE || m.promo == QUEEN)) {
+          char s[6]; moveToStr(m, s);
+          Serial.printf("human: %s\n", s);
+          doMove(m);
+          return;
+        }
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+void onRotate(int d) {
+  switch (ui) {
+    case MENU_LEVEL:
+      level = constrain(level + d, 1, 5);
+      showMenu();
+      break;
+    case MENU_COLOR:
+      if (d % 2 != 0) human = other(human);
+      showMenu();
+      break;
+    case HUMAN_FROM:
+    case HUMAN_TO:
+      moveCursor(d);
+      break;
+    default:
+      break;
+  }
+}
+
+// ════════════ setup / loop ════════════
+void setup() {
+  Serial.begin(115200);
+
+  pinMode(ENC_CLK, INPUT_PULLUP);
+  pinMode(ENC_DT,  INPUT_PULLUP);
+  pinMode(ENC_SW,  INPUT_PULLUP);
+  pinMode(BTN_CANCEL, INPUT_PULLUP);
+  encState = (digitalRead(ENC_CLK) << 1) | digitalRead(ENC_DT);
+  attachInterrupt(digitalPinToInterrupt(ENC_CLK), encISR, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(ENC_DT),  encISR, CHANGE);
+
+  tft.initR(INITR_BLACKTAB);
+  tft.setRotation(2);
+  COL_LIGHT    = tft.color565(240, 217, 181);
+  COL_DARK     = tft.color565(181, 136,  99);
+  COL_HL_LIGHT = tft.color565(205, 210, 106);
+  COL_HL_DARK  = tft.color565(170, 162,  58);
+  COL_LABEL    = tft.color565(160, 160, 160);
+  COL_CURSOR   = tft.color565(  0, 200, 255);
+  COL_SELECT   = tft.color565( 80, 120, 230);
+  COL_DOT      = tft.color565( 40, 160,  60);
+  tft.fillScreen(ST77XX_BLACK);
+
+  // 엔진 태스크: loop와 같은 코어 1, 같은 우선순위.
+  // loop가 delay()로 쉬는 동안 엔진이 CPU를 쓴다 (코어 0은 Wi-Fi 등 시스템용으로 비워 둠)
+  xTaskCreatePinnedToCore(engineTaskFn, "engine", ENGINE_STACK, nullptr, 1, &engineTask, 1);
+
+  board.loadFen(START_FEN);
+  drawLabels();
+  drawBoard();
+
+  if (RUN_BENCH_ON_BOOT) {
+    drawStatus("Benchmark...", "see Serial", ST77XX_CYAN);
+    startEngine(CMD_BENCH);
+    while (!engineDone) delay(50);
+    engineDone = false;
+    Serial.printf("[bench] done in %lu ms, engine stack used %lu / %lu bytes\n",
+                  (unsigned long)engineMs, (unsigned long)(ENGINE_STACK - engineStackFree),
+                  (unsigned long)ENGINE_STACK);
+  }
+  Serial.printf("free heap: %lu bytes\n", (unsigned long)ESP.getFreeHeap());
+  enterMenu();
+}
+
+void loop() {
+  int d = readDetents();
+  if (d) onRotate(d);
+
+  btnSelect.update();
+  btnCancel.update();
+  if (btnSelect.pressEvent) onSelect();
+
+  if (btnCancel.longEvent && ui != ENGINE_THINKING) {        // 길게 = 새 게임
+    enterMenu();
+  } else if (btnCancel.pressEvent && ui == HUMAN_TO) {      // 짧게 = 선택 취소
+    startHumanTurn();
+  }
+
+  if (ui == ENGINE_THINKING) {
+    static uint32_t lastUpdate = 0;
+    if (engineDone) {
+      engineDone = false;
+      char s[6];
+      moveToStr(engineResult.best, s);
+      Serial.printf("engine: %-5s score %+d  depth %d  %llu nodes  %lu ms  %.0f knps  stack %lu/%lu\n",
+                    s, engineResult.score, levelToLimits(level).depth,
+                    (unsigned long long)engineResult.nodes, (unsigned long)engineMs,
+                    engineMs ? engineResult.nodes / (double)engineMs : 0.0,
+                    (unsigned long)(ENGINE_STACK - engineStackFree), (unsigned long)ENGINE_STACK);
+      doMove(engineResult.best);
+    } else if (millis() - lastUpdate >= 200) {
+      lastUpdate = millis();
+      char l1[24];
+      snprintf(l1, sizeof(l1), "Thinking... %.1fs", (millis() - thinkStart) / 1000.0);
+      drawStatus(l1, lastMove, ST77XX_CYAN);
+    }
+    delay(20);     // 생각하는 동안은 CPU를 엔진에 양보
+  } else {
+    delay(1);
+  }
+}

@@ -1,14 +1,22 @@
 #include "search.h"
 #include "eval.h"
 #include <string.h>
+#pragma GCC optimize("O2")
 
 namespace chess {
 
 struct Context {
   SearchLimits lim;
   uint64_t     nodes;
-  Move         rootBest;
 };
+
+// 가벼운 난수 생성기 (xorshift32). 엔진이 아두이노에 의존하지 않도록 직접 구현
+static uint32_t nextRandom(uint32_t& state) {
+  state ^= state << 13;
+  state ^= state >> 17;
+  state ^= state << 5;
+  return state;
+}
 
 static bool isCapture(const Board& b, const Move& m) {
   return b.sq[m.to] != EMPTY || m.flag == MF_EN_PASSANT;
@@ -94,10 +102,7 @@ static int negamax(Board& b, int depth, int alpha, int beta, int ply, Context& c
     int score = -negamax(b, depth - 1, -beta, -alpha, ply + 1, ctx);
     b.unmakeMove(list.moves[i], u);
 
-    if (score > best) {
-      best = score;
-      if (ply == 0) ctx.rootBest = list.moves[i];
-    }
+    if (score > best) best = score;
     if (ctx.lim.alphaBeta) {
       if (best > alpha) alpha = best;
       if (alpha >= beta) break;   // 상대가 이 가지를 고르지 않을 것이 확실 → 나머지 생략
@@ -106,20 +111,57 @@ static int negamax(Board& b, int depth, int alpha, int beta, int ply, Context& c
   return best;
 }
 
+// 루트(지금 둘 수)는 따로 처리한다: 수마다 점수를 기록해야 무작위 선택을 할 수 있다
 SearchResult search(Board& b, const SearchLimits& limits) {
   Context ctx;
   ctx.lim   = limits;
-  ctx.nodes = 0;
-  memset(&ctx.rootBest, 0, sizeof(Move));
+  ctx.nodes = 1;   // 루트 국면
 
   SearchResult r;
+  memset(&r.best, 0, sizeof(Move));
+  r.score = 0;
+
   MoveList list;
   generateLegalMoves(b, list);
   r.hasMove = list.count > 0;
+  if (!r.hasMove) {
+    r.score = b.inCheck(b.side) ? -MATE_SCORE : 0;
+    r.nodes = ctx.nodes;
+    return r;
+  }
+  if (limits.ordering) orderMoves(b, list);
 
-  int depth = limits.depth < 1 ? 1 : limits.depth;
-  r.score = negamax(b, depth, -INF_SCORE, INF_SCORE, 0, ctx);
-  r.best  = ctx.rootBest;
+  int depth  = limits.depth < 1 ? 1 : limits.depth;
+  int margin = (limits.seed != 0) ? limits.randomMargin : 0;
+  int scores[256];
+  int best = -INF_SCORE, bestIdx = 0, alpha = -INF_SCORE;
+
+  for (int i = 0; i < list.count; i++) {
+    // 무작위를 쓸 때는 "최선 - margin"보다 나은 수의 점수를 정확히 알아야 하므로 창을 넓힌다
+    int lower = -INF_SCORE;
+    if (limits.alphaBeta) lower = (margin > 0 && best > -INF_SCORE) ? best - margin - 1 : alpha;
+
+    Undo u;
+    b.makeMove(list.moves[i], u);
+    int score = -negamax(b, depth - 1, -INF_SCORE, -lower, 1, ctx);
+    b.unmakeMove(list.moves[i], u);
+
+    scores[i] = score;
+    if (score > best) { best = score; bestIdx = i; }
+    if (best > alpha) alpha = best;
+  }
+
+  int chosen = bestIdx;
+  if (margin > 0) {
+    int cand[256], n = 0;
+    for (int i = 0; i < list.count; i++)
+      if (scores[i] >= best - margin) cand[n++] = i;
+    uint32_t state = limits.seed;
+    chosen = cand[nextRandom(state) % n];
+  }
+
+  r.best  = list.moves[chosen];
+  r.score = scores[chosen];
   r.nodes = ctx.nodes;
   return r;
 }
@@ -128,8 +170,10 @@ SearchLimits levelToLimits(int level) {
   SearchLimits l;
   if (level < 1) level = 1;
   if (level > 5) level = 5;
-  l.depth      = level;
-  l.quiescence = (level >= 2);   // 레벨 1은 눈앞의 이득만 보는 초보
+  static const int MARGIN[6] = { 0, 60, 40, 25, 10, 0 };   // 레벨이 낮을수록 들쭉날쭉
+  l.depth        = level;
+  l.quiescence   = (level >= 2);   // 레벨 1은 눈앞의 이득만 보는 초보
+  l.randomMargin = MARGIN[level];
   return l;
 }
 
