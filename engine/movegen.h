@@ -1,4 +1,4 @@
-// movegen.h — 수 생성과 perft
+// movegen.h — 수 생성, perft, 게임 끝 판정
 #pragma once
 #include "board.h"
 
@@ -8,10 +8,12 @@ namespace chess {
 struct MoveList {
   Move moves[256];
   int  count = 0;
-  void add(int from, int to) {
-    moves[count].from = (uint8_t)from;
-    moves[count].to   = (uint8_t)to;
-    count++;
+  void add(int from, int to, uint8_t flag = MF_NONE, uint8_t promo = NONE) {
+    Move& m = moves[count++];
+    m.from  = (uint8_t)from;
+    m.to    = (uint8_t)to;
+    m.flag  = flag;
+    m.promo = promo;
   }
 };
 
@@ -23,5 +25,17 @@ void generateLegalMoves(Board& b, MoveList& list);
 
 // depth 수 앞까지 가능한 모든 경우의 수 (수 생성 정확도 검증용)
 uint64_t perft(Board& b, int depth);
+
+enum GameStatus : uint8_t {
+  ONGOING,
+  CHECKMATE,            // 둘 차례인 쪽이 졌음
+  STALEMATE,            // 둘 수 없지만 체크도 아님 → 무승부
+  DRAW_FIFTY_MOVE,      // 50수 동안 폰 이동·잡기 없음
+  DRAW_INSUFFICIENT,    // 체크메이트할 수 있는 말이 부족함
+};
+// (3회 반복 무승부는 국면 기록이 필요해서 이후 단계에서 추가)
+
+GameStatus gameStatus(Board& b);
+const char* statusToStr(GameStatus s);
 
 } // namespace chess
