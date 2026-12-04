@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include "board.h"
 #include "movegen.h"
 #include "eval.h"
@@ -138,6 +139,7 @@ static void play(int level, Color human) {
   Board b;
   b.loadFen(START_FEN);
   SearchLimits lim = levelToLimits(level);
+  uint32_t seed = (uint32_t)time(nullptr) | 1;   // 대국은 무작위 사용 (0이 아니게)
   printf("level %d (depth %d)  you are %s. moves like e2e4, e7e8q. 'quit' to stop.\n",
          level, lim.depth, human == WHITE ? "white" : "black");
 
@@ -162,6 +164,8 @@ static void play(int level, Color human) {
       if (!parseMove(b, line, m)) { printf("illegal move: %s\n", line); continue; }
     } else {
       auto t0 = Clock::now();
+      lim.seed = seed = seed * 1664525u + 1013904223u;   // 수마다 다른 시드
+      if (lim.seed == 0) lim.seed = 1;
       SearchResult r = search(b, lim);
       m = r.best;
       char s[6];
