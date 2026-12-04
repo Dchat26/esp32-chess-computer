@@ -88,8 +88,8 @@ ALL PASSED
 ```
 | 환경 | depth 4 시간 | 속도 |
 |---|---|---|
-| 내 PC (`-O2`) | ___ ms | ___ Mnps |
-| 내 PC (`-O0`) | ___ ms | ___ Mnps |
+| 내 PC (`-O2`) | 6.4 ms | 31.0 Mnps |
+| 내 PC (`-O0`) | 34.3 ms | 5.8 Mnps |
 
 (Mnps = 초당 백만 국면)
 
