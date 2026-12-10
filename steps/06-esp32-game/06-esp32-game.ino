@@ -456,7 +456,7 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(ENC_DT),  encISR, CHANGE);
 
   tft.initR(INITR_BLACKTAB);
-  tft.setRotation(2);
+  tft.setRotation(0);
   COL_LIGHT    = tft.color565(240, 217, 181);
   COL_DARK     = tft.color565(181, 136,  99);
   COL_HL_LIGHT = tft.color565(205, 210, 106);
