@@ -29,6 +29,8 @@
 
 라이브러리: `Adafruit SSD1306` (스마트룸 프로젝트와 같음)
 
+OLED도 06단계의 다른 부품처럼 **3D 출력 어댑터로 그리드 보드에 고정**했다. 범용 베이스 덕분에 어댑터 하나만 새로 설계하면 됐다. 설계 파일: [3D-Model / esp32-chess-computer](https://github.com/Dchat26/3D-Model/tree/main/esp32-chess-computer)
+
 ## 핵심 개념
 
 ### 1. 반복 심화
