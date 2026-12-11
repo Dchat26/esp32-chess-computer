@@ -669,6 +669,14 @@ void loop() {
     static uint32_t lastUpdate = 0;
     if (engineDone) {
       engineDone = false;
+      // 무작위성 때문에 실제로 둔 수가 탐색 중 보고된 최선의 수와 다를 수 있다
+      // → 다 정한 뒤에는 OLED도 실제로 둔 수와 그 점수로 바꾼다
+      portENTER_CRITICAL(&infoMux);
+      info.best       = engineResult.best;
+      info.whiteScore = (engineSide == WHITE) ? engineResult.score : -engineResult.score;
+      portEXIT_CRITICAL(&infoMux);
+      infoChanged = true;
+
       char s[6];
       moveToStr(engineResult.best, s);
       Serial.printf("engine: %-5s score %+d  depth %d  %llu nodes  %lu ms  %.0f knps  stack %lu/%lu\n",
