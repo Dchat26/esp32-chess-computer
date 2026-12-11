@@ -71,6 +71,24 @@ portEXIT_CRITICAL(&infoMux);
 무작위 선택(06단계)은 **마지막 깊이에서만** 한다. 얕은 깊이의 결과는 다음 깊이의 수 정렬에만 쓰이므로 최선의 수를 그대로 둔다.
 시간 예산 때문에 목표 깊이 전에 멈추면 무작위 선택 없이 최선의 수를 둔다.
 
+## 트러블슈팅: `'struct Board' has no member named 'side'`
+OLED 라이브러리를 추가하자 엔진 코드(`board.h`)에서 오류가 쏟아졌다.
+
+**원인:** Adafruit SSD1306은 예전 코드와의 호환을 위해 `WHITE`, `BLACK`을 **매크로**로 정의한다.
+```cpp
+#define WHITE SSD1306_WHITE   // = 1
+#define BLACK SSD1306_BLACK   // = 0
+```
+매크로는 컴파일 전에 글자를 그대로 바꿔치기하므로, 엔진의 `enum Color { WHITE = 0, BLACK = 1 }`이 `enum Color { 1 = 0, 0 = 1 }`이 되어 `Color`, `Board::side`, `other()`가 연쇄적으로 깨졌다. 마지막에 보이는 오류(`side`가 없다)는 결과일 뿐이고, **첫 번째 오류**를 봐야 원인이 보였다.
+
+**해결:** 라이브러리를 include하기 전에 호환 매크로를 끈다. OLED 색은 `SSD1306_WHITE`처럼 접두어가 붙은 이름을 쓴다.
+```cpp
+#define NO_ADAFRUIT_SSD1306_COLOR_COMPATIBILITY
+#include <Adafruit_SSD1306.h>
+```
+
+**배운 점:** 아두이노 라이브러리는 짧고 흔한 이름(`WHITE`, `HIGH`, `min` 등)을 매크로로 정의하는 경우가 많다. 엔진처럼 여러 곳에서 쓰는 코드는 **이름 충돌**을 염두에 둬야 하고, 이번에는 라이브러리 쪽 옵션으로 막았다. (PC 문법 검사용 가짜 헤더에 이 매크로가 없어서 미리 잡지 못했다 → 가짜 헤더에 추가해 같은 오류를 재현하고 수정을 확인했다)
+
 ## 결과
 
 ### 반복 심화 vs 바로 탐색 (PC, `./search`)

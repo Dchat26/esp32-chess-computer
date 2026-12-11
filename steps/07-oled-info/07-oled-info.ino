@@ -15,6 +15,10 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
 #include <Wire.h>
+// Adafruit SSD1306은 예전 호환용으로 WHITE, BLACK을 매크로로 정의한다.
+// 매크로가 엔진의 enum Color { WHITE, BLACK }을 글자 그대로 바꿔치기해서 컴파일이 깨지므로 끈다.
+// (OLED 색은 SSD1306_WHITE, SSD1306_BLACK을 쓴다)
+#define NO_ADAFRUIT_SSD1306_COLOR_COMPATIBILITY
 #include <Adafruit_SSD1306.h>
 #include <chess_engine.h>
 
