@@ -9,10 +9,12 @@
 
 ![체스 컴퓨터](docs/images/07-oled.jpg)
 
+> **진행 상황:** 01~07단계 실물 검증 완료 · 08단계(대국 기록) 코드와 PC 테스트 완료, 실물 테스트 예정
+
 ## 주요 기능
 | 기능 | 설명 |
 |---|---|
-| 체스 규칙 전체 | 캐슬링, 앙파상, 프로모션(언더프로모션 포함), 체크메이트·스테일메이트·50수·기물 부족·**3회 반복** 판정 |
+| 체스 규칙 전체 | 캐슬링, 앙파상, 프로모션(언더프로모션 포함), 체크메이트·스테일메이트·50수·기물 부족 판정, 3회 반복(08단계) |
 | 검증된 수 생성 | 표준 검증 국면 6개의 perft 값과 일치 (Kiwipete depth 4 = 4,085,603) |
 | 탐색 | 네가맥스 + 알파-베타, 반복 심화, 수 정렬(MVV-LVA), 정지 탐색, 메이트 거리 점수 |
 | 난이도 1~5 | 탐색 깊이 + 레벨별 무작위성 (같은 수순에도 다른 응수) |
@@ -20,7 +22,7 @@
 | 반응하는 화면 | 엔진은 별도 FreeRTOS 태스크에서 생각하고, 화면은 생각 시간을 계속 표시 |
 | 엔진 정보 화면 | OLED에 평가 막대, 점수, 최선의 수, 탐색 깊이, 속도를 깊이마다 갱신 |
 | 시간 예산 | 다음 깊이가 예산을 넘길 것 같으면 그 깊이에서 멈춤 |
-| 대국 기록 | 무르기, 표준 기보(SAN) 표시, PGN 출력·**플래시(NVS) 저장**, 프로모션 말 선택 |
+| 대국 기록 (08단계, 실물 테스트 예정) | 무르기, 표준 기보(SAN) 표시, PGN 출력·플래시(NVS) 저장, 프로모션 말 선택 |
 | 3D 출력 하우징 | 그리드 보드 + 부품별 어댑터로 모든 모듈을 고정 (Fusion 360 설계) |
 
 ## 시스템 구조
@@ -40,7 +42,7 @@ flowchart LR
     ET -- 깊이마다 콜백 --> INFO[(공유 정보)]
     INFO --> UI
     UI --> OLED[SSD1306 OLED<br/>엔진 정보]
-    UI --> NVS[(플래시 NVS<br/>PGN 저장)]
+    UI -.-> NVS[(플래시 NVS<br/>PGN 저장, 08단계)]
     ET --> LIB[engine/<br/>라이브러리로 연결]
   end
   ENG -. 같은 소스 .- LIB
@@ -84,7 +86,7 @@ docs/                   트러블슈팅, 사진
 | [05](steps/05-search) | 탐색 | 평가 함수, **알파-베타**, 수 정렬, 정지 탐색 |
 | [06](steps/06-esp32-game) | ESP32 대국 | 라이브러리 공유, **엔진 태스크**, 무작위성, 벤치마크 |
 | [07](steps/07-oled-info) | OLED에 엔진 정보 | **반복 심화**, 콜백, 시간 예산, 태스크 간 데이터 공유 |
-| [08](steps/08-game-record) | 대국 기록 | 무르기, **SAN·PGN**, NVS 저장, 프로모션 선택, 3회 반복 |
+| [08](steps/08-game-record) | 대국 기록 | 무르기, **SAN·PGN**, NVS 저장, 프로모션 선택, 3회 반복 · PC 테스트 완료, **실물 테스트 예정** |
 
 ## 측정 결과
 
@@ -154,11 +156,12 @@ ln -s "<저장소 경로>/engine" ~/Arduino/libraries/ChessEngine
 
 **방법 3. arduino-cli (라이브러리 등록 없이)**
 ```bash
-arduino-cli compile --fqbn esp32:esp32:esp32 --library ./engine steps/08-game-record
-arduino-cli upload  --fqbn esp32:esp32:esp32 -p COM3 steps/08-game-record
+arduino-cli compile --fqbn esp32:esp32:esp32 --library ./engine steps/07-oled-info
+arduino-cli upload  --fqbn esp32:esp32:esp32 -p COM3 steps/07-oled-info
 ```
 
-그다음 최신 단계의 스케치(`steps/08-game-record/08-game-record.ino`)를 열어 업로드한다. 보드: **ESP32 Dev Module**.
+그다음 실물 검증을 마친 최신 스케치(`steps/07-oled-info/07-oled-info.ino`)를 열어 업로드한다. 보드: **ESP32 Dev Module**.
+08단계 스케치(`steps/08-game-record/`)는 실물 테스트 전이다.
 추가 라이브러리: `Adafruit SSD1306` (07단계부터)
 
 ## 기술 스택
