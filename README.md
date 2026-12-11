@@ -7,17 +7,21 @@
 
 엔진은 아두이노에 의존하지 않는 **순수 C++**로 작성해서, **PC에서 테스트로 검증한 코드를 그대로 ESP32에서** 쓴다.
 
-![대국 화면](docs/images/06-game.jpg)
+![체스 컴퓨터](docs/images/07-oled.jpg)
 
 ## 주요 기능
 | 기능 | 설명 |
 |---|---|
-| 체스 규칙 전체 | 캐슬링, 앙파상, 프로모션(언더프로모션 포함), 체크메이트·스테일메이트·50수·기물 부족 판정 |
+| 체스 규칙 전체 | 캐슬링, 앙파상, 프로모션(언더프로모션 포함), 체크메이트·스테일메이트·50수·기물 부족·**3회 반복** 판정 |
 | 검증된 수 생성 | 표준 검증 국면 6개의 perft 값과 일치 (Kiwipete depth 4 = 4,085,603) |
-| 탐색 | 네가맥스 + 알파-베타, 수 정렬(MVV-LVA), 정지 탐색, 메이트 거리 점수 |
+| 탐색 | 네가맥스 + 알파-베타, 반복 심화, 수 정렬(MVV-LVA), 정지 탐색, 메이트 거리 점수 |
 | 난이도 1~5 | 탐색 깊이 + 레벨별 무작위성 (같은 수순에도 다른 응수) |
 | 합법 수만 입력 | 커서가 움직일 수 있는 말 → 갈 수 있는 칸 사이에서만 이동 |
 | 반응하는 화면 | 엔진은 별도 FreeRTOS 태스크에서 생각하고, 화면은 생각 시간을 계속 표시 |
+| 엔진 정보 화면 | OLED에 평가 막대, 점수, 최선의 수, 탐색 깊이, 속도를 깊이마다 갱신 |
+| 시간 예산 | 다음 깊이가 예산을 넘길 것 같으면 그 깊이에서 멈춤 |
+| 대국 기록 | 무르기, 표준 기보(SAN) 표시, PGN 출력·**플래시(NVS) 저장**, 프로모션 말 선택 |
+| 3D 출력 하우징 | 그리드 보드 + 부품별 어댑터로 모든 모듈을 고정 (Fusion 360 설계) |
 
 ## 시스템 구조
 ```mermaid
@@ -25,6 +29,7 @@ flowchart LR
   subgraph PC["PC (g++)"]
     PT[perft_test<br/>수 생성 검증] --> ENG
     ST[search_test<br/>퍼즐·탐색 비교·대국] --> ENG
+    GT[game_test<br/>기보·무르기·반복] --> ENG
     ENG[engine/<br/>순수 C++]
   end
   subgraph ESP["ESP32"]
@@ -32,6 +37,10 @@ flowchart LR
     UI[loop<br/>화면·입력·게임 흐름] -- 국면 복사 + 알림 --> ET[엔진 태스크<br/>48KB 스택]
     ET -- 결과 --> UI
     UI --> TFT[ST7735 TFT<br/>더블 버퍼링]
+    ET -- 깊이마다 콜백 --> INFO[(공유 정보)]
+    INFO --> UI
+    UI --> OLED[SSD1306 OLED<br/>엔진 정보]
+    UI --> NVS[(플래시 NVS<br/>PGN 저장)]
     ET --> LIB[engine/<br/>라이브러리로 연결]
   end
   ENG -. 같은 소스 .- LIB
@@ -43,7 +52,8 @@ engine/                 체스 엔진 (PC·ESP32 공용, 아두이노 라이브�
 ├── board.*             판 표현, FEN, 수 두기/되돌리기, 공격 판정
 ├── movegen.*           수 생성, perft, 게임 상태
 ├── eval.*              평가 함수 (말 가치 + 위치 점수)
-├── search.*            탐색 (알파-베타, 정지 탐색, 난이도, 무작위성)
+├── search.*            탐색 (알파-베타, 반복 심화, 정지 탐색, 난이도, 무작위성)
+├── game.*              대국 기록 (무르기, SAN·PGN, 3회 반복)
 ├── chess_engine.h      아두이노용 통합 헤더
 └── library.properties
 tests/                  PC 전용 테스트
@@ -60,6 +70,9 @@ docs/                   트러블슈팅, 사진
 | 1.8" TFT (ST7735, 128×160, SPI) | CS D15 · RESET D4 · A0 RX2(GPIO16) · SDA D23 · SCK D18 · VDD 3V3 · BLK 미연결 |
 | 로터리 인코더 (KY-040) | CLK D32 · DT D33 · SW D25 · + 3V3 |
 | 취소 버튼 | D26 / GND |
+| 0.96" OLED (SSD1306, I2C) | SDA D21 · SCL D22 · VCC 3V3 |
+
+모든 모듈은 직접 설계·출력한 **그리드 보드와 부품별 어댑터**로 고정했다. 설계 파일: [3D-Model / esp32-chess-computer](https://github.com/Dchat26/3D-Model/tree/main/esp32-chess-computer)
 
 ## 단계별 진행
 | 단계 | 내용 | 핵심 |
@@ -70,8 +83,8 @@ docs/                   트러블슈팅, 사진
 | [04](steps/04-special-rules) | 특수 규칙 | 캐슬링·앙파상·프로모션, 표준 검증 국면 |
 | [05](steps/05-search) | 탐색 | 평가 함수, **알파-베타**, 수 정렬, 정지 탐색 |
 | [06](steps/06-esp32-game) | ESP32 대국 | 라이브러리 공유, **엔진 태스크**, 무작위성, 벤치마크 |
-| 07 | OLED에 엔진 정보 | 예정 |
-| 08 | 무르기, 기보, 프로모션 선택 | 예정 |
+| [07](steps/07-oled-info) | OLED에 엔진 정보 | **반복 심화**, 콜백, 시간 예산, 태스크 간 데이터 공유 |
+| [08](steps/08-game-record) | 대국 기록 | 무르기, **SAN·PGN**, NVS 저장, 프로모션 선택, 3회 반복 |
 
 ## 측정 결과
 
@@ -115,7 +128,8 @@ docs/                   트러블슈팅, 사진
 ```bash
 g++ -std=c++17 -O2 -Wall -Iengine engine/*.cpp tests/perft_test.cpp  -o perft
 g++ -std=c++17 -O2 -Wall -Iengine engine/*.cpp tests/search_test.cpp -o search
-./perft && ./search
+g++ -std=c++17 -O2 -Wall -Iengine engine/*.cpp tests/game_test.cpp   -o gametest
+./perft && ./search && ./gametest
 ./search play 3        # 터미널에서 엔진과 대국 (레벨 1~5)
 ```
 push할 때마다 GitHub Actions가 같은 테스트를 자동 실행한다 (위 배지).
@@ -140,18 +154,18 @@ ln -s "<저장소 경로>/engine" ~/Arduino/libraries/ChessEngine
 
 **방법 3. arduino-cli (라이브러리 등록 없이)**
 ```bash
-arduino-cli compile --fqbn esp32:esp32:esp32 --library ./engine steps/06-esp32-game
-arduino-cli upload  --fqbn esp32:esp32:esp32 -p COM3 steps/06-esp32-game
+arduino-cli compile --fqbn esp32:esp32:esp32 --library ./engine steps/08-game-record
+arduino-cli upload  --fqbn esp32:esp32:esp32 -p COM3 steps/08-game-record
 ```
 
-그다음 `steps/06-esp32-game/06-esp32-game.ino`를 열어 업로드한다. 보드: **ESP32 Dev Module**.
+그다음 최신 단계의 스케치(`steps/08-game-record/08-game-record.ino`)를 열어 업로드한다. 보드: **ESP32 Dev Module**.
+추가 라이브러리: `Adafruit SSD1306` (07단계부터)
 
 ## 기술 스택
 C++ (C++11 호환) · ESP32 Arduino · FreeRTOS · Adafruit GFX · g++ · GitHub Actions
 
 ## 앞으로
-- 07: OLED에 평가값·탐색 깊이·생각 시간 표시
-- 08: 무르기, 기보(PGN) 저장, 프로모션 말 선택
-- 반복 심화 탐색 + 시간 제한, 국면 해시(3회 반복 무승부, 트랜스포지션 테이블)
+- 탐색 도중 시간 확인 (지금은 깊이 단위로만 멈춤), 트랜스포지션 테이블
+- 취소 버튼 어댑터, 케이스로 마무리
+- ESP-IDF + C로 전환
 - Stockfish API 연동 (강한 레벨, 힌트, 내 엔진과 일치율 측정)
-- 3D 프린팅 케이스

@@ -165,6 +165,7 @@ const char* statusToStr(GameStatus s) {
     case STALEMATE:         return "stalemate";
     case DRAW_FIFTY_MOVE:   return "draw (50-move)";
     case DRAW_INSUFFICIENT: return "draw (material)";
+    case DRAW_REPETITION:   return "draw (repetition)";
   }
   return "?";
 }

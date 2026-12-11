@@ -32,8 +32,8 @@ enum GameStatus : uint8_t {
   STALEMATE,            // 둘 수 없지만 체크도 아님 → 무승부
   DRAW_FIFTY_MOVE,      // 50수 동안 폰 이동·잡기 없음
   DRAW_INSUFFICIENT,    // 체크메이트할 수 있는 말이 부족함
+  DRAW_REPETITION,      // 같은 국면 3회 반복 (국면 기록이 필요해서 Game에서 판정, 08단계)
 };
-// (3회 반복 무승부는 국면 기록이 필요해서 이후 단계에서 추가)
 
 GameStatus gameStatus(Board& b);
 const char* statusToStr(GameStatus s);

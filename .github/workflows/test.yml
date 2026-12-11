@@ -18,12 +18,16 @@ jobs:
           g++ --version
           g++ -std=c++17 -O2 -Wall -Wextra -Iengine engine/*.cpp tests/perft_test.cpp  -o perft
           g++ -std=c++17 -O2 -Wall -Wextra -Iengine engine/*.cpp tests/search_test.cpp -o search
+          g++ -std=c++17 -O2 -Wall -Wextra -Iengine engine/*.cpp tests/game_test.cpp   -o gametest
 
       - name: Perft (move generation)
         run: ./perft
 
       - name: Search (puzzles, alpha-beta vs minimax)
         run: ./search
+
+      - name: Game record (SAN, undo, repetition, PGN)
+        run: ./gametest
 
       - name: C++11 compatibility (Arduino)
         run: |

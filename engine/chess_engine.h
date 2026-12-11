@@ -6,3 +6,4 @@
 #include "movegen.h"
 #include "eval.h"
 #include "search.h"
+#include "game.h"
