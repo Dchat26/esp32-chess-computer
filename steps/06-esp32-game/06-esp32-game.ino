@@ -1,10 +1,9 @@
-// 07-oled-info
-// 06단계 대국에 OLED(SSD1306) 두 번째 화면을 추가해 엔진이 생각하는 과정을 보여 준다.
+// 06-esp32-game
+// 01~02단계의 화면·인코더와 03~05단계의 엔진을 합쳐 ESP32에서 사람 vs 엔진 대국을 한다.
 //
-// - 엔진은 반복 심화(깊이 1, 2, 3 ...)로 탐색하고, 깊이 하나가 끝날 때마다 콜백으로 중간 결과를 알린다.
-// - OLED: 평가 막대, 점수(백 기준), 최선의 수, 탐색 깊이, 국면 수, 속도, 생각 시간
-// - 시간 예산: 다음 깊이가 예산을 넘길 것 같으면 그 깊이에서 멈춘다 (레벨 5가 중반에 너무 오래 걸리는 문제)
-// - TFT·인코더·엔진 태스크 구조는 06단계와 같다.
+// - 엔진은 PC 테스트와 같은 코드(engine/ 폴더)를 아두이노 라이브러리로 등록해 쓴다.
+// - 엔진은 별도 FreeRTOS 태스크(큰 스택)에서 생각하고, 그동안 화면은 생각 시간을 계속 갱신한다.
+// - 입력은 합법 수만 허용: 움직일 수 있는 말 → 갈 수 있는 칸 사이에서만 커서가 이동한다.
 //
 // 조작
 //   인코더 돌리기 : 커서 이동 / 메뉴 값 변경
@@ -14,8 +13,6 @@
 #include <SPI.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
-#include <Wire.h>
-#include <Adafruit_SSD1306.h>
 #include <chess_engine.h>
 
 using namespace chess;
@@ -28,9 +25,6 @@ constexpr int ENC_CLK    = 32;
 constexpr int ENC_DT     = 33;
 constexpr int ENC_SW     = 25;
 constexpr int BTN_CANCEL = 26;
-constexpr int OLED_SDA   = 21;
-constexpr int OLED_SCL   = 22;
-constexpr uint8_t OLED_ADDR = 0x3C;
 
 // ── 설정 ──
 constexpr int      STEPS_PER_DETENT  = 2;
@@ -38,11 +32,7 @@ constexpr int      ENC_DIR           = 1;
 constexpr uint32_t DEBOUNCE_MS       = 30;
 constexpr uint32_t LONG_PRESS_MS     = 1000;
 constexpr uint32_t ENGINE_STACK      = 48 * 1024;   // 엔진 태스크 스택 (바이트) — 실험 C
-constexpr bool     RUN_BENCH_ON_BOOT = false;       // 시작할 때 속도 측정 (06단계 실험 A)
-constexpr uint32_t TIME_BUDGET_MS    = 8000;        // 엔진 한 수 생각 시간 예산 — 실험 B
-constexpr uint32_t GROWTH_FACTOR     = 5;           // 다음 깊이는 대략 이만큼 오래 걸린다고 가정
-constexpr uint32_t OLED_I2C_HZ       = 400000;      // 실험 C: 100000과 비교
-constexpr bool     LOG_OLED_TIME     = false;       // 실험 C: OLED 한 번 그리는 시간 출력
+constexpr bool     RUN_BENCH_ON_BOOT = true;        // 시작할 때 속도 측정 — 실험 A
 
 const char* START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 const char* KIWIPETE  = "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1";
@@ -60,10 +50,6 @@ Adafruit_ST7735 tft(TFT_CS, TFT_DC, TFT_RST);
 GFXcanvas16 sqCanvas(SQ, SQ);
 GFXcanvas16 statusCanvas(128, STATUS_H);
 uint16_t COL_LIGHT, COL_DARK, COL_HL_LIGHT, COL_HL_DARK, COL_LABEL, COL_CURSOR, COL_SELECT, COL_DOT;
-
-// OLED (128×64, 위 16줄 노랑 / 아래 48줄 파랑인 2색 모델 기준)
-Adafruit_SSD1306 oled(128, 64, &Wire, -1);
-bool oledOk = false;
 
 // ════════════ 게임 상태 ════════════
 enum UiState : uint8_t { MENU_LEVEL, MENU_COLOR, HUMAN_FROM, HUMAN_TO, ENGINE_THINKING, GAME_OVER };
@@ -94,41 +80,6 @@ uint32_t           engineMs = 0;
 uint32_t           engineStackFree = 0;
 uint32_t           thinkStart = 0;
 
-// 엔진 태스크가 깊이마다 채우고, loop가 읽어서 OLED에 그린다
-struct EngineInfo {
-  bool     valid;       // 표시할 내용이 있는가
-  int      depth, maxDepth;
-  Move     best;
-  int      whiteScore;  // 백 기준 점수 (+면 백 유리)
-  uint64_t nodes;
-  uint32_t ms;
-  bool     stoppedEarly;
-};
-EngineInfo   info = {};
-portMUX_TYPE infoMux = portMUX_INITIALIZER_UNLOCKED;
-volatile bool infoChanged = false;
-Color        engineSide = BLACK;   // 생각을 시작할 때 엔진의 색
-
-// 반복 심화 콜백: 엔진 태스크 안에서 깊이 하나가 끝날 때마다 호출됨
-bool onDepth(const SearchInfo& si, void*) {
-  uint32_t elapsed = millis() - thinkStart;
-  // 다음 깊이가 대략 GROWTH_FACTOR배 걸린다고 보고, 예산을 넘길 것 같으면 멈춘다
-  bool goDeeper = (si.depth < si.maxDepth) && (elapsed * GROWTH_FACTOR < TIME_BUDGET_MS);
-
-  portENTER_CRITICAL(&infoMux);
-  info.valid        = true;
-  info.depth        = si.depth;
-  info.maxDepth     = si.maxDepth;
-  info.best         = si.best;
-  info.whiteScore   = (engineSide == WHITE) ? si.score : -si.score;
-  info.nodes        = si.nodes;
-  info.ms           = elapsed;
-  info.stoppedEarly = !goDeeper && si.depth < si.maxDepth;
-  portEXIT_CRITICAL(&infoMux);
-  infoChanged = true;
-  return goDeeper;
-}
-
 void runBench();
 
 void engineTaskFn(void*) {
@@ -139,8 +90,7 @@ void engineTaskFn(void*) {
       runBench();
     } else {
       SearchLimits lim = levelToLimits(level);
-      lim.seed    = esp_random() | 1;           // 하드웨어 난수 (0이 아니게)
-      lim.onDepth = onDepth;                    // 깊이마다 중간 결과 보고 + 시간 예산
+      lim.seed = esp_random() | 1;              // 하드웨어 난수 (0이 아니게)
       engineResult = search(engineBoard, lim);
     }
     engineMs        = millis() - t0;
@@ -150,10 +100,6 @@ void engineTaskFn(void*) {
 }
 
 void startEngine(EngineCmd cmd) {
-  engineSide  = board.side;
-  portENTER_CRITICAL(&infoMux);
-  info.valid = false;
-  portEXIT_CRITICAL(&infoMux);
   engineBoard = board;
   engineCmd   = cmd;
   engineDone  = false;
@@ -263,90 +209,6 @@ void sqName(int s, char* out) {
   out[0] = 'a' + colOf(s);
   out[1] = '8' - rowOf(s);
   out[2] = '\0';
-}
-
-// ════════════ OLED ════════════
-// 점수를 "+0.35" 또는 "M3"(3수 메이트) 형식으로
-void formatScore(int whiteScore, char* out, size_t n) {
-  int m = mateIn(whiteScore);
-  if (m > 0)      snprintf(out, n, "M%d", m);       // 백이 m수 안에 메이트
-  else if (m < 0) snprintf(out, n, "-M%d", -m);     // 흑이 메이트
-  else            snprintf(out, n, "%+.2f", whiteScore / 100.0);
-}
-
-// 평가 막대: 가운데가 동점, 백이 유리할수록 왼쪽부터 흰 부분이 길어짐 (±10점에서 끝까지)
-void drawEvalBar(int y, int whiteScore) {
-  const int W = 128, H = 8;
-  int clamped = constrain(whiteScore, -1000, 1000);
-  if (mateIn(whiteScore) > 0) clamped = 1000;
-  if (mateIn(whiteScore) < 0) clamped = -1000;
-  int fill = (W / 2) + (clamped * (W / 2)) / 1000;
-  oled.drawRect(0, y, W, H, SSD1306_WHITE);
-  oled.fillRect(0, y, fill, H, SSD1306_WHITE);
-  oled.drawFastVLine(W / 2, y - 2, H + 4, SSD1306_WHITE);   // 가운데 표시
-}
-
-void drawOledContent();
-
-void drawOled() {
-  if (!oledOk) return;
-  uint32_t t0 = micros();
-  drawOledContent();
-  if (LOG_OLED_TIME) Serial.printf("[oled] %lu us\n", (unsigned long)(micros() - t0));
-}
-
-void drawOledContent() {
-  EngineInfo snap;
-  portENTER_CRITICAL(&infoMux);
-  snap = info;
-  portEXIT_CRITICAL(&infoMux);
-
-  oled.clearDisplay();
-  oled.setTextSize(1);
-  oled.setTextColor(SSD1306_WHITE);
-
-  // 노란 영역 (y 0~15): 레벨과 상태
-  oled.setCursor(0, 4);
-  if (ui == ENGINE_THINKING)
-    oled.printf("L%d  THINKING %4.1fs", level, (millis() - thinkStart) / 1000.0);
-  else if (ui == HUMAN_FROM || ui == HUMAN_TO)
-    oled.printf("L%d  YOUR TURN", level);
-  else if (ui == GAME_OVER)
-    oled.printf("L%d  GAME OVER", level);
-  else
-    oled.print("CHESS ENGINE");
-
-  // 파란 영역 (y 16~63): 엔진 정보
-  if (!snap.valid) {
-    oled.setCursor(0, 30);
-    oled.print(ui == ENGINE_THINKING ? "searching..." : "no analysis yet");
-    oled.display();
-    return;
-  }
-  drawEvalBar(19, snap.whiteScore);
-
-  char score[12], mv[6];
-  formatScore(snap.whiteScore, score, sizeof(score));
-  moveToStr(snap.best, mv);
-
-  oled.setTextSize(2);                       // 점수는 크게
-  oled.setCursor(0, 31);
-  oled.print(score);
-  oled.setTextSize(1);
-  oled.setCursor(80, 31);
-  oled.printf("d%d/%d%s", snap.depth, snap.maxDepth, snap.stoppedEarly ? "t" : "");
-  oled.setCursor(80, 40);
-  oled.print(mv);
-
-  oled.setCursor(0, 50);
-  double knps = snap.ms ? snap.nodes / (double)snap.ms : 0.0;
-  if (snap.nodes >= 10000) oled.printf("%luk n", (unsigned long)(snap.nodes / 1000));
-  else                     oled.printf("%lu n", (unsigned long)snap.nodes);
-  oled.setCursor(52, 50);
-  oled.printf("%.0fkn/s", knps);
-  oled.setCursor(98, 50);
-  oled.printf("%.1fs", snap.ms / 1000.0);
-  oled.display();
 }
 
 // ════════════ 인코더 (02단계와 같음) ════════════
@@ -515,10 +377,6 @@ void doMove(const Move& m) {
 }
 
 void newGame() {
-  portENTER_CRITICAL(&infoMux);
-  info.valid = false;                        // 이전 게임의 분석 지우기
-  portEXIT_CRITICAL(&infoMux);
-  infoChanged = true;
   board.loadFen(START_FEN);
   hlFrom = hlTo = -1;
   strcpy(lastMove, "-");
@@ -598,7 +456,7 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(ENC_DT),  encISR, CHANGE);
 
   tft.initR(INITR_BLACKTAB);
-  tft.setRotation(2);
+  tft.setRotation(0);
   COL_LIGHT    = tft.color565(240, 217, 181);
   COL_DARK     = tft.color565(181, 136,  99);
   COL_HL_LIGHT = tft.color565(205, 210, 106);
@@ -608,12 +466,6 @@ void setup() {
   COL_SELECT   = tft.color565( 80, 120, 230);
   COL_DOT      = tft.color565( 40, 160,  60);
   tft.fillScreen(ST77XX_BLACK);
-
-  Wire.begin(OLED_SDA, OLED_SCL);
-  Wire.setClock(OLED_I2C_HZ);                // 화면 한 장(1KB) 전송 시간을 줄이려고 400kHz
-  oledOk = oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
-  Serial.println(oledOk ? "OLED ok" : "OLED not found (check wiring / address)");
-  if (oledOk) drawOled();
 
   // 엔진 태스크: loop와 같은 코어 1, 같은 우선순위.
   // loop가 delay()로 쉬는 동안 엔진이 CPU를 쓴다 (코어 0은 Wi-Fi 등 시스템용으로 비워 둠)
@@ -650,17 +502,6 @@ void loop() {
     startHumanTurn();
   }
 
-  // OLED: 생각 중에는 0.25초마다, 그 밖에는 내용이 바뀌었을 때만
-  static uint32_t lastOled = 0;
-  static UiState  lastUi   = MENU_LEVEL;
-  if (infoChanged || ui != lastUi ||
-      (ui == ENGINE_THINKING && millis() - lastOled >= 250)) {
-    infoChanged = false;
-    lastUi      = ui;
-    lastOled    = millis();
-    drawOled();
-  }
-
   if (ui == ENGINE_THINKING) {
     static uint32_t lastUpdate = 0;
     if (engineDone) {
@@ -668,7 +509,7 @@ void loop() {
       char s[6];
       moveToStr(engineResult.best, s);
       Serial.printf("engine: %-5s score %+d  depth %d  %llu nodes  %lu ms  %.0f knps  stack %lu/%lu\n",
-                    s, engineResult.score, engineResult.depth,
+                    s, engineResult.score, levelToLimits(level).depth,
                     (unsigned long long)engineResult.nodes, (unsigned long)engineMs,
                     engineMs ? engineResult.nodes / (double)engineMs : 0.0,
                     (unsigned long)(ENGINE_STACK - engineStackFree), (unsigned long)ENGINE_STACK);
