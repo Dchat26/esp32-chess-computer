@@ -1,7 +1,7 @@
+#pragma GCC optimize("O2")   // ESP32 기본(-Os) 대신 속도 우선: 1.65배 빠름, 크기 +0.2% (06단계 실험 B)
 #include "search.h"
 #include "eval.h"
 #include <string.h>
-#pragma GCC optimize("O2")
 
 namespace chess {
 
@@ -111,7 +111,40 @@ static int negamax(Board& b, int depth, int alpha, int beta, int ply, Context& c
   return best;
 }
 
-// 루트(지금 둘 수)는 따로 처리한다: 수마다 점수를 기록해야 무작위 선택을 할 수 있다
+// 루트(지금 둘 수)를 한 깊이로 탐색한다. 수마다 점수를 scores[]에 기록한다
+static int searchRoot(Board& b, MoveList& list, int depth, int margin,
+                      int scores[], Context& ctx) {
+  int best = -INF_SCORE, bestIdx = 0, alpha = -INF_SCORE;
+  for (int i = 0; i < list.count; i++) {
+    // 무작위를 쓸 때는 "최선 - margin"보다 나은 수의 점수를 정확히 알아야 하므로 창을 넓힌다
+    int lower = -INF_SCORE;
+    if (ctx.lim.alphaBeta) lower = (margin > 0 && best > -INF_SCORE) ? best - margin - 1 : alpha;
+
+    Undo u;
+    b.makeMove(list.moves[i], u);
+    int score = -negamax(b, depth - 1, -INF_SCORE, -lower, 1, ctx);
+    b.unmakeMove(list.moves[i], u);
+
+    scores[i] = score;
+    if (score > best) { best = score; bestIdx = i; }
+    if (best > alpha) alpha = best;
+  }
+  return bestIdx;
+}
+
+// 이전 깊이의 최선의 수를 목록 맨 앞으로 (나머지 순서는 유지)
+static void moveToFront(MoveList& list, const Move& m) {
+  for (int i = 0; i < list.count; i++) {
+    const Move& x = list.moves[i];
+    if (x.from == m.from && x.to == m.to && x.promo == m.promo) {
+      Move keep = list.moves[i];
+      for (int j = i; j > 0; j--) list.moves[j] = list.moves[j - 1];
+      list.moves[0] = keep;
+      return;
+    }
+  }
+}
+
 SearchResult search(Board& b, const SearchLimits& limits) {
   Context ctx;
   ctx.lim   = limits;
@@ -120,6 +153,7 @@ SearchResult search(Board& b, const SearchLimits& limits) {
   SearchResult r;
   memset(&r.best, 0, sizeof(Move));
   r.score = 0;
+  r.depth = 0;
 
   MoveList list;
   generateLegalMoves(b, list);
@@ -131,37 +165,41 @@ SearchResult search(Board& b, const SearchLimits& limits) {
   }
   if (limits.ordering) orderMoves(b, list);
 
-  int depth  = limits.depth < 1 ? 1 : limits.depth;
-  int margin = (limits.seed != 0) ? limits.randomMargin : 0;
+  int maxDepth = limits.depth < 1 ? 1 : limits.depth;
+  int margin   = (limits.seed != 0) ? limits.randomMargin : 0;
   int scores[256];
-  int best = -INF_SCORE, bestIdx = 0, alpha = -INF_SCORE;
 
-  for (int i = 0; i < list.count; i++) {
-    // 무작위를 쓸 때는 "최선 - margin"보다 나은 수의 점수를 정확히 알아야 하므로 창을 넓힌다
-    int lower = -INF_SCORE;
-    if (limits.alphaBeta) lower = (margin > 0 && best > -INF_SCORE) ? best - margin - 1 : alpha;
+  // 반복 심화가 아니면 목표 깊이 한 번만
+  for (int d = limits.iterative ? 1 : maxDepth; d <= maxDepth; d++) {
+    bool last    = (d == maxDepth);
+    int  bestIdx = searchRoot(b, list, d, last ? margin : 0, scores, ctx);
+    int  best    = scores[bestIdx];
 
-    Undo u;
-    b.makeMove(list.moves[i], u);
-    int score = -negamax(b, depth - 1, -INF_SCORE, -lower, 1, ctx);
-    b.unmakeMove(list.moves[i], u);
+    int chosen = bestIdx;
+    if (last && margin > 0) {   // 무작위는 마지막 깊이에서만
+      int cand[256], n = 0;
+      for (int i = 0; i < list.count; i++)
+        if (scores[i] >= best - margin) cand[n++] = i;
+      uint32_t state = limits.seed;
+      chosen = cand[nextRandom(state) % n];
+    }
+    r.best  = list.moves[chosen];
+    r.score = scores[chosen];
+    r.depth = d;
 
-    scores[i] = score;
-    if (score > best) { best = score; bestIdx = i; }
-    if (best > alpha) alpha = best;
+    Move bestMove = list.moves[bestIdx];
+    if (limits.iterative && limits.onDepth) {
+      SearchInfo info;
+      info.depth    = d;
+      info.maxDepth = maxDepth;
+      info.best     = bestMove;
+      info.score    = best;
+      info.nodes    = ctx.nodes;
+      if (!limits.onDepth(info, limits.user)) break;   // 호출한 쪽이 그만하자고 함
+    }
+    if (limits.iterative) moveToFront(list, bestMove);  // 다음 깊이는 이 수부터
   }
 
-  int chosen = bestIdx;
-  if (margin > 0) {
-    int cand[256], n = 0;
-    for (int i = 0; i < list.count; i++)
-      if (scores[i] >= best - margin) cand[n++] = i;
-    uint32_t state = limits.seed;
-    chosen = cand[nextRandom(state) % n];
-  }
-
-  r.best  = list.moves[chosen];
-  r.score = scores[chosen];
   r.nodes = ctx.nodes;
   return r;
 }
@@ -174,6 +212,7 @@ SearchLimits levelToLimits(int level) {
   l.depth        = level;
   l.quiescence   = (level >= 2);   // 레벨 1은 눈앞의 이득만 보는 초보
   l.randomMargin = MARGIN[level];
+  l.iterative    = true;           // 대국에서는 반복 심화 (중간 결과 표시, 시간 제한)
   return l;
 }
 

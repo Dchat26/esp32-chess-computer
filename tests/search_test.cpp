@@ -114,6 +114,35 @@ static int runComparison(const char* name, const char* fen, int maxDepth) {
   return fails;
 }
 
+// ── 2-2. 반복 심화: 깊이 1~N을 차례로 보면 국면 수가 늘까, 줄까? ──
+// 점수는 한 번에 깊이 N을 본 것과 같아야 한다 (정지 탐색 켠 실제 설정으로 비교)
+static int runIterativeComparison(const char* name, const char* fen, int maxDepth) {
+  printf("\n== iterative deepening: %s ==\n", name);
+  printf("depth | %-24s | %-24s | score\n", "direct", "iterative (1..depth)");
+  int fails = 0;
+  for (int d = 1; d <= maxDepth; d++) {
+    SearchResult res[2];
+    double       ms[2];
+    for (int k = 0; k < 2; k++) {
+      Board b;
+      b.loadFen(fen);
+      SearchLimits lim;
+      lim.depth     = d;
+      lim.iterative = (k == 1);
+      auto t0 = Clock::now();
+      res[k] = search(b, lim);
+      ms[k]  = msSince(t0);
+    }
+    bool same = res[0].score == res[1].score;
+    if (!same) fails++;
+    printf("%5d |", d);
+    for (int k = 0; k < 2; k++)
+      printf(" %10llu n %9.1f ms |", (unsigned long long)res[k].nodes, ms[k]);
+    printf(" %+d %s\n", res[0].score, same ? "(same)" : "(DIFFERENT!)");
+  }
+  return fails;
+}
+
 // ── 3. 한 국면 생각하기 ──
 static void think(int depth, const char* fen, bool quiescence) {
   Board b;
@@ -194,6 +223,8 @@ int main(int argc, char** argv) {
   int fails = runPuzzles();
   fails += runComparison("start", START_FEN, 5);
   fails += runComparison("kiwipete", KIWIPETE, 4);
+  fails += runIterativeComparison("start", START_FEN, 6);
+  fails += runIterativeComparison("kiwipete", KIWIPETE, 5);
   printf(fails ? "\n%d FAILED\n" : "\nALL PASSED\n", fails);
   return fails ? 1 : 0;
 }
