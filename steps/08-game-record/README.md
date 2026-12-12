@@ -123,5 +123,5 @@ g++ -std=c++17 -O2 -Wall -Iengine engine/*.cpp tests/game_test.cpp -o gametest
 - **PGN 검증:** 출력한 PGN을 [lichess](https://lichess.org/paste)에 붙여 넣어 대국이 그대로 열렸다. 수 표기(SAN), 시작 국면(FEN), 결과 표기가 표준 형식과 맞는다는 뜻이다.
 
 ## 다음
-- 최종 점검: 06·07단계 남은 실험, 데모 영상, 프로필 정리
+- 데모 영상, 프로필 정리
 - C(ESP-IDF) 전환
