@@ -59,10 +59,12 @@ engine/                 체스 엔진 (PC·ESP32 공용, 아두이노 라이브�
 ├── chess_engine.h      아두이노용 통합 헤더
 └── library.properties
 tests/                  PC 전용 테스트
-├── perft_test.cpp
-└── search_test.cpp
-steps/01 ~ 06/          단계별 실습 코드와 README
+├── perft_test.cpp      수 생성 검증 (perft)
+├── search_test.cpp     탐색·난이도 검증
+└── game_test.cpp       SAN, 무르기, 3회 반복, PGN, 자기 대국
+steps/01 ~ 08/          단계별 실습 코드와 README
 docs/                   트러블슈팅, 사진
+.github/workflows/      PC 테스트 자동 실행 (GitHub Actions)
 ```
 
 ## 하드웨어
