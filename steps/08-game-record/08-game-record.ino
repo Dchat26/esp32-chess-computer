@@ -71,7 +71,9 @@ GFXcanvas16 statusCanvas(128, STATUS_H);
 uint16_t COL_LIGHT, COL_DARK, COL_HL_LIGHT, COL_HL_DARK, COL_LABEL, COL_CURSOR, COL_SELECT, COL_DOT;
 
 // OLED (128×64, 위 16줄 노랑 / 아래 48줄 파랑인 2색 모델 기준)
-Adafruit_SSD1306 oled(128, 64, &Wire, -1);
+// 4·5번째 인자: display() 중 I2C 속도 / 끝난 뒤 속도. 라이브러리가 그릴 때마다 이 값으로 바꾸므로
+// Wire.setClock()만으로는 속도가 바뀌지 않는다 (07단계 실험 C에서 발견)
+Adafruit_SSD1306 oled(128, 64, &Wire, -1, OLED_I2C_HZ, OLED_I2C_HZ);
 bool oledOk = false;
 
 // ════════════ 게임 상태 ════════════
@@ -718,7 +720,7 @@ void setup() {
   tft.fillScreen(ST77XX_BLACK);
 
   Wire.begin(OLED_SDA, OLED_SCL);
-  Wire.setClock(OLED_I2C_HZ);                // 화면 한 장(1KB) 전송 시간을 줄이려고 400kHz
+  Wire.setClock(OLED_I2C_HZ);                // begin() 전 초기화 명령에도 같은 속도 적용
   oledOk = oled.begin(SSD1306_SWITCHCAPVCC, OLED_ADDR);
   Serial.println(oledOk ? "OLED ok" : "OLED not found (check wiring / address)");
   if (oledOk) drawOled();
