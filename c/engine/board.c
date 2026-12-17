@@ -1,4 +1,4 @@
-/* board.c — 01단계: 직접 채워 넣을 파일
+/* board.c — 01~02단계: 직접 채워 넣을 파일
  *
  * TODO 부분을 직접 구현한다. 함수 이름과 매개변수는 바꾸지 말 것
  * (테스트 코드가 이 이름으로 호출한다).                               */
@@ -12,6 +12,7 @@ void board_clear(Board* b)
         b->sq[i] = EMPTY;
     }
     b->side = WHITE;
+    /* TODO(02): castling = 0, ep_sq = SQ_NONE, halfmove = 0, fullmove = 1 */
 }
 
 char piece_to_char(int piece)
@@ -84,6 +85,9 @@ int board_load_fen(Board* b, const char* fen)
     else if (*p == 'b') b->side = BLACK;
     else return 0;
 
+    /* TODO(02): ③ 캐슬링  ④ 앙파상 칸  ⑤ 50수 카운터  ⑥ 수 번호 읽기
+     *           ⑤⑥이 없으면(문자열 끝) 그대로 성공                     */
+
     return 1;
 }
 
@@ -99,4 +103,28 @@ void board_print(const Board* b)
     }
     printf("  a b c d e f g h\n");
     printf("%s to move\n", b->side == WHITE ? "white" : "black");
+    /* TODO(02): "castling Kq  ep e6  halfmove 3  fullmove 2" 한 줄 추가 */
+}
+
+/* ── 02단계 ─────────────────────────────────────────────────────── */
+
+int square_from_str(const char *s)
+{
+    /* TODO: "e3" → 44. 첫 글자는 'a'~'h', 둘째 글자는 '1'~'8'이 아니면 SQ_NONE */
+    (void)s;
+    return SQ_NONE;
+}
+
+void square_to_str(int sq, char out[3])
+{
+    /* TODO: 44 → "e3". 마지막에 '\0'을 꼭 넣는다 */
+    (void)sq;
+    out[0] = '\0';
+}
+
+void castling_to_str(int rights, char out[5])
+{
+    /* TODO: 켜진 비트마다 K Q k q 순서로 글자를 붙이고, 하나도 없으면 "-" */
+    (void)rights;
+    out[0] = '\0';
 }
