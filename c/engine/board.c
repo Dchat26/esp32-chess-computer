@@ -13,6 +13,10 @@ void board_clear(Board* b)
     }
     b->side = WHITE;
     /* TODO(02): castling = 0, ep_sq = SQ_NONE, halfmove = 0, fullmove = 1 */
+    b->castling = 0;
+    b->ep_sq = SQ_NONE;
+    b->halfmove = 0;
+    b->fullmove = 1;
 }
 
 char piece_to_char(int piece)
@@ -88,6 +92,85 @@ int board_load_fen(Board* b, const char* fen)
     /* TODO(02): ③ 캐슬링  ④ 앙파상 칸  ⑤ 50수 카운터  ⑥ 수 번호 읽기
      *           ⑤⑥이 없으면(문자열 끝) 그대로 성공                     */
 
+    /* 캐슬링 */
+    p++;
+    if (*p != ' ') return 0;
+    p++;
+
+    if (*p == ' ') return 0;
+    else if (*p == '-') p++;
+    else {
+        while (*p != ' ' && *p != '-') {
+            if (*p == 'K') {
+                if (b->castling & CASTLE_WK) return 0;
+                b->castling |= CASTLE_WK;
+            }
+            else if (*p == 'Q') {
+                if (b->castling & CASTLE_WQ) return 0;
+                b->castling |= CASTLE_WQ;
+            }
+            else if (*p == 'k') {
+                if (b->castling & CASTLE_BK) return 0;
+                b->castling |= CASTLE_BK;
+            }
+            else if (*p == 'q') {
+                if (b->castling & CASTLE_BQ) return 0;
+                b->castling |= CASTLE_BQ;
+            }
+            else return 0;
+
+            p++;
+        }
+    }
+
+    /* 양파상 */
+    p++;
+    if (*p == '-') p++;
+    else {
+        int sq = square_from_str(p);
+        if (sq == SQ_NONE) return 0;
+        if (b->side == WHITE && row_of(sq) != 2) return 0;
+        if (b->side == BLACK && row_of(sq) != 5) return 0;
+        b->ep_sq = sq;
+        p += 2;
+    }
+
+    /* 50수 카운터 */
+    if (*p == '\0') return 1;
+    p++;
+    if (*p != ' ') {
+        int count = 0;
+        while (*p != ' ' && *p != '\0') {
+            if ('0' <= *p && *p <= '9') {
+                count = count * 10 + (*p - '0');
+            }
+            else return 0;
+
+            p++;
+        }
+        
+        b->halfmove = count;
+
+        /* 수 번호 읽기 */
+        p++;
+
+        if (*p == ' ') return 0;
+        else {
+            int count = 0;
+            while (*p != ' ' && *p != '\0') {
+                if ('0' <= *p && *p <= '9') {
+                    count = count * 10 + (*p - '0');
+                }
+                else return 0;
+
+                p++;
+            }
+
+            if (!(count)) return 0;
+            else b->fullmove = count;
+        }
+    }
+    
     return 1;
 }
 
@@ -104,6 +187,11 @@ void board_print(const Board* b)
     printf("  a b c d e f g h\n");
     printf("%s to move\n", b->side == WHITE ? "white" : "black");
     /* TODO(02): "castling Kq  ep e6  halfmove 3  fullmove 2" 한 줄 추가 */
+    char c[5], d[3];
+    castling_to_str(b->castling, c);
+    square_to_str(b->ep_sq, d);
+
+    printf("castling %s ep %s halfmove %d fullmove %d\n", c, d, b->halfmove, b->fullmove);
 }
 
 /* ── 02단계 ─────────────────────────────────────────────────────── */
@@ -111,20 +199,37 @@ void board_print(const Board* b)
 int square_from_str(const char *s)
 {
     /* TODO: "e3" → 44. 첫 글자는 'a'~'h', 둘째 글자는 '1'~'8'이 아니면 SQ_NONE */
-    (void)s;
+    if ('a' <= s[0] && s[0] <= 'h' && '1' <= s[1] && s[1] <= '8') {
+        return (s[0] - 'a') + (8 - (s[1] - '0')) * 8;
+    }
     return SQ_NONE;
 }
 
 void square_to_str(int sq, char out[3])
 {
     /* TODO: 44 → "e3". 마지막에 '\0'을 꼭 넣는다 */
-    (void)sq;
-    out[0] = '\0';
+    if (sq == SQ_NONE) {
+        out[0] = '-';
+        out[1] = '\0';
+    }
+    else {
+        out[0] = sq % 8 + 'a';
+        out[1] = (8 - (sq / 8)) + '0';
+        out[2] = '\0';
+    }
 }
 
 void castling_to_str(int rights, char out[5])
 {
     /* TODO: 켜진 비트마다 K Q k q 순서로 글자를 붙이고, 하나도 없으면 "-" */
-    (void)rights;
-    out[0] = '\0';
+    int j = 0;
+    if (rights & CASTLE_WK) out[j++] = 'K';
+    if (rights & CASTLE_WQ) out[j++] = 'Q';
+    if (rights & CASTLE_BK) out[j++] = 'k';
+    if (rights & CASTLE_BQ) out[j++] = 'q';
+
+    if (j == 0) {
+        out[j++] = '-';
+    }
+    out[j] = '\0';
 }
