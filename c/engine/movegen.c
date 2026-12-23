@@ -6,23 +6,27 @@
  * 이 표들은 직접 채운다.                                             */
 
 /* TODO: 나이트 8방향 */
-static const int KNIGHT_DR[8] = { 0 };
-static const int KNIGHT_DC[8] = { 0 };
+static const int KNIGHT_DR[8] = { -2, -1, -2, -1, 2, 1, 2, 1};
+static const int KNIGHT_DC[8] = { 1, 2, -1, -2, 1, 2, -1, -2};
 
 /* TODO: 킹 8방향 (상하좌우 + 대각선) */
-static const int KING_DR[8] = { 0 };
-static const int KING_DC[8] = { 0 };
+static const int KING_DR[8] = { -1, 0, 1, 0, -1, -1, 1, 1};
+static const int KING_DC[8] = { 0, 1, 0, -1, 1, -1, 1, -1};
 
 /* TODO: 룩 4방향 (상하좌우), 비숍 4방향 (대각선) */
-static const int ROOK_DR[4]   = { 0 };
-static const int ROOK_DC[4]   = { 0 };
-static const int BISHOP_DR[4] = { 0 };
-static const int BISHOP_DC[4] = { 0 };
+static const int ROOK_DR[4]   = { -1, 0, 1, 0 };
+static const int ROOK_DC[4]   = { 0, 1, 0, -1 };
+static const int BISHOP_DR[4] = { -1, -1, 1, 1 };
+static const int BISHOP_DC[4] = { 1, -1, 1, -1 };
 
 void movelist_add(MoveList *list, int from, int to)
 {
     /* TODO */
-    (void)list; (void)from; (void)to;
+    if (list->count < MAX_MOVES) {
+        list->moves[list->count].from = from;
+        list->moves[list->count].to = to;
+        list->count++;
+    }
 }
 
 void gen_knight_moves(const Board *b, int sq, MoveList *list)
